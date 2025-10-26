@@ -1,99 +1,95 @@
 import React, { useRef, useState, useEffect } from "react";
 import MapComponent from "../components/Map/Map";
 import RightMenu from "../components/Map/RightMenu";
+import MapActionMenu from '../components/Map/MapActionMenu';
 import { fromLonLat } from 'ol/proj';
-import { createVectorLayer } from '../components/Map/VectorLayer';
+import { createVectorLayer } from '../components/Map/VectorLayerController';
 import { createDrawController } from '../components/Map/drawController';
-import Toast from '../components/Toast';
+import { attachZoomController } from '../components/Map/ZoomController';
+// import Toast from '../components/Toast';
+
 
 const Home = () => {
     const mapInstanceRef = useRef(null);
     const odishaLayerRef = useRef(null);
-    const zoomListenerRef = useRef(null);
+    const zoomListenerRef = useRef(null)
     const drawControllerRef = useRef(null);
-    const [isDrawing, setIsDrawing] = useState(false);
+    // No WMS controller present
     const [initialZoom, setInitialZoom] = useState(8);
-    // Use a ref for high-frequency zoom updates to avoid re-rendering on every wheel event
     const currentZoomRef = useRef(initialZoom);
-    const [toastMessage, setToastMessage] = useState('');
 
-    const adjustZoomToExtent = (map, extent) => {
-        if (!map || !extent) return;
-        const view = map.getView();
-        const userZoomBeforeFit = (() => {
-            const z = view.getZoom();
-            if (typeof z === 'number') return z;
-            if (typeof currentZoomRef.current === 'number') return currentZoomRef.current;
-            return initialZoom;
-        })();
-
-        // Fit with no animation to compute the fitted zoom (we'll decide which zoom to keep next)
-        view.fit(extent, { padding: [50, 50, 50, 50], duration: 0 });
-
+    const handleMapReady = async (map) => {
         try {
-            const zoomToSet = userZoomBeforeFit < initialZoom ? initialZoom : userZoomBeforeFit;
-            view.setZoom(zoomToSet);
-        } catch (e) {
-            console.error('Failed to adjust zoom after fitting extent:', e);
-        }
-    };
+            mapInstanceRef.current = map;
 
-    const showToast = (msg, ms = 2500) => {
-        setToastMessage(msg);
-        setTimeout(() => setToastMessage(''), ms);
-    };
-
-    const handleMapReady = (map) => {
-        mapInstanceRef.current = map;
-        if (!drawControllerRef.current) drawControllerRef.current = createDrawController(map);
-        try {
-            const view = map.getView();
-            if (zoomListenerRef.current && zoomListenerRef.current.view && zoomListenerRef.current.handler) {
-                // attempt to unbind safely
-                if (zoomListenerRef.current.view.un) {
-                    zoomListenerRef.current.view.un('change:resolution', zoomListenerRef.current.handler);
-                }
+            // Initialize draw controller
+            if (!drawControllerRef.current) {
+                drawControllerRef.current = createDrawController(map);
             }
 
-            const onResChange = () => {
-                const current = view.getZoom();
-                if (typeof current !== 'number') return;    
-                currentZoomRef.current = current;
-            };
-            view.on('change:resolution', onResChange);
-            zoomListenerRef.current = { view, handler: onResChange };
-        } catch (e) {
-            console.error('Failed to attach zoom listener:', e);
+            // Attach zoom controller
+            attachZoomController(map, currentZoomRef, zoomListenerRef);
+        } catch (err) {
+            console.error('Error in handleMapReady:', err);
         }
     };
-
     const loadOdishaGeoJSON = async () => {
         const map = mapInstanceRef.current;
-        if (!map) return;
-
+        if (!map) return console.error('Map instance not available');
         try {
-            const res = await fetch('/data/odisha.geojson');
-            if (!res.ok) throw new Error('Network response not ok');
-            const geojson = await res.json();
-            // If already loaded, just fit to it (using helper that also updates initialZoom as needed)
-            if (odishaLayerRef.current) {
-                const source = odishaLayerRef.current.getSource();
-                const extent = source.getExtent();
-                if (extent) adjustZoomToExtent(map, extent);
-                return;
+            // 1. Fetch and parse GeoJSON
+            const response = await fetch('/data/odisha.geojson');
+            if (!response.ok) throw new Error('Failed to fetch Odisha GeoJSON');
+            const geojson = await response.json();
+
+            // 2. Reuse or create vector layer
+            let layer = odishaLayerRef.current;
+            if (!layer) {
+                layer = createVectorLayer(geojson);
+                layer.set('id', 'odisha-geojson');
+                map.addLayer(layer);
+                odishaLayerRef.current = layer;
             }
-
-            const layer = createVectorLayer(geojson);
-            layer.set('id', 'odisha-geojson');
-            odishaLayerRef.current = layer;
-            map.addLayer(layer);
-
-            // fit view to layer extent (use helper to update initialZoom as required)
             const source = layer.getSource();
             const extent = source.getExtent();
-            if (extent) {
-                adjustZoomToExtent(map, extent);
+            const view = map.getView();
+            const currentCenter = view.getCenter();
+            const currentZoom = view.getZoom();
+            const initialZoomValue = typeof initialZoom === 'number' ? initialZoom : 8;
+
+            // 3. Helper: check if center is inside extent
+            const isCenterInsideExtent = ([x, y], [minX, minY, maxX, maxY]) =>
+                x >= minX && x <= maxX && y >= minY && y <= maxY;
+
+            // 4. Debug info
+            // console.log({
+            //     currentCenter,
+            //     currentZoom,
+            //     odishaExtent: extent,
+            //     initialZoomValue,
+            // });
+
+            // 5. Determine action
+            let action;
+            const insideExtent = isCenterInsideExtent(currentCenter, extent);
+
+            if (insideExtent) {
+                if (currentZoom < initialZoomValue) {
+                    view.setZoom(initialZoomValue);
+                    action = 'Inside extent: increased zoom to initialZoom';
+                } else {
+                    action = 'Inside extent: kept current zoom and center';
+                }
             }
+            else {
+                // Center is outside Odisha → go to Bhubaneswar
+                const bhubaneswar = fromLonLat([85.8245, 20.2961]);
+                view.setCenter(bhubaneswar);
+                view.setZoom(initialZoomValue);
+                action = 'Center outside extent: moved to Bhubaneswar and reset zoom';
+            }
+
+            // console.log('Action:', action);
         } catch (err) {
             console.error('Failed to load Odisha GeoJSON:', err);
         }
@@ -114,40 +110,69 @@ const Home = () => {
     const stopDraw = () => {
         if (!drawControllerRef.current) return;
         drawControllerRef.current.disableDraw();
-        setIsDrawing(false);
-        showToast('Drawing disabled');
     };
 
     const clearDrawings = () => {
         if (!drawControllerRef.current) return;
         drawControllerRef.current.clearDrawn();
-        showToast('Drawings cleared');
     };
-
-    const actions = [
-        { id: 'load-odisha', label: 'Load Odisha', onClick: loadOdishaGeoJSON },
-        { id: 'clear-odisha', label: 'Clear Odisha', onClick: clearOdisha, disabled: false },
-        { id: 'draw-point', label: 'Draw Point', onClick: () => startDraw('Point'), disabled: isDrawing },
-        { id: 'draw-line', label: 'Draw Line', onClick: () => startDraw('LineString'), disabled: isDrawing },
-        { id: 'draw-polygon', label: 'Draw Polygon', onClick: () => startDraw('Polygon'), disabled: isDrawing },
-        // { id: 'stop-draw', label: 'Stop Drawing', onClick: stopDraw, disabled: !isDrawing },
-        // { id: 'clear-draw', label: 'Clear Drawings', onClick: clearDrawings, disabled: false },
-    ];
 
     return (
         <div className="mt-5">
-            <h1 className="text-center text-3xl font-bold text-blue-600">Map Page</h1>
+            <h1 className="text-3xl font-bold text-center text-blue-600">Map Page</h1>
 
             <div style={{ position: 'relative' }}>
                 <MapComponent
-                    geojsonUrl=""
                     center={[85.8245, 20.2961]}
                     zoom={12}
                     onMapReady={handleMapReady}
                 />
-
-                <RightMenu actions={actions} />
-                <Toast message={toastMessage} />
+                {/* <RightMenu actions={actions} /> */}
+                <MapActionMenu
+                    menuItems={[
+                        {
+                            id: 'draw',
+                            label: 'Draw',
+                            children: [
+                                { id: 'point', label: 'Draw Point', action: () => startDraw('Point') },
+                                { id: 'line', label: 'Draw Line', action: () => startDraw('LineString') },
+                                { id: 'polygon', label: 'Draw Polygon', action: () => startDraw('Polygon') },
+                                { id: 'stop-draw', label: 'Stop Drawing', action: stopDraw },
+                                { id: 'clear-draw', label: 'Clear Drawings', action: clearDrawings },
+                            ],
+                        },
+                        {
+                            id: 'layers',
+                            label: 'Odisha',
+                            children: [
+                                { id: 'loadOdisha', label: 'Load Odisha', action: loadOdishaGeoJSON },
+                                { id: 'clearOdisha', label: 'Clear Odisha', action: clearOdisha },
+                            ],
+                        },
+                        // {
+                        //     id: 'wms',
+                        //     label: 'WMS Layers',
+                        //     // derive menu children from the imperative controller when available
+                        //     children: (wmsControllerRef.current && typeof wmsControllerRef.current.getLayers === 'function'
+                        //         ? wmsControllerRef.current.getLayers()
+                        //         : initialWmsLayers
+                        //     ).map((l) => ({
+                        //         id: l.id,
+                        //         label: `${l.title} ${l.visible ? '👁️' : '🔒'}`,
+                        //         action: () => {
+                        //             if (wmsControllerRef.current && typeof wmsControllerRef.current.toggleVisibility === 'function') {
+                        //                 wmsControllerRef.current.toggleVisibility(l.id);
+                        //             }
+                        //         }
+                        //     })),
+                        // },
+                    ]}
+                    onChildClick={(item) => console.log('Child clicked:', item)}
+                    // onDragStart={(item, ev) => console.log('Dragging:', item)}
+                    position="right"
+                // style={{ top: '80px' }}
+                />
+                {/* WMS manager removed */}
             </div>
         </div>
     );

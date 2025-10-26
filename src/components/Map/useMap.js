@@ -7,9 +7,8 @@ import { fromLonLat } from 'ol/proj';
 export const useMap = ({ targetId, layers = [], center = [0, 0], zoom = 2 }) => {
   const mapRef = useRef(null);
 
-  // Assume provided center is [lon, lat] in EPSG:4326 (degrees). OpenLayers View expects
-  // coordinates in the map projection (default is Web Mercator / EPSG:3857).
-  // Convert lon/lat to map projection using fromLonLat.
+  // Convert lon/lat to map projection using fromLonLat.from EPSG:4326 (degrees) to EPSG:3857
+
   const projectedCenter = Array.isArray(center) && center.length === 2
     ? fromLonLat(center)
     : center;
